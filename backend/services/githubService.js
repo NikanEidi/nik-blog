@@ -1,20 +1,37 @@
 const GITHUB_USERNAME = 'NikanEidi';
 
 async function fetchRepos() {
-  // Unauthenticated GitHub API requests are capped at 60/hour per IP, easy
-  // to exhaust on Render's shared IPs. A token raises that to 5000/hour.
-  const headers = process.env.GITHUB_TOKEN ? { Authorization: `Bearer ${process.env.GITHUB_TOKEN}` } : {};
+  const url = `https://api.github.com/users/${GITHUB_USERNAME}/repos?type=owner&per_page=100`;
+  const headers = { Accept: 'application/vnd.github+json' };
+  let token = process.env.GITHUB_TOKEN?.trim();
+  const repos = [];
 
-  const response = await fetch(`https://api.github.com/users/${GITHUB_USERNAME}/repos?per_page=100`, { headers });
+  for (let page = 1; ; page++) {
+    const pageUrl = `${url}&page=${page}`;
+    let response = await fetch(pageUrl, {
+      headers: token ? { ...headers, Authorization: `Bearer ${token}` } : headers,
+      signal: AbortSignal.timeout(15000),
+    });
+    if (response.status === 401 && token) {
+      console.warn('GitHub rejected GITHUB_TOKEN. Retrying the public repository listing anonymously.');
+      token = undefined;
+      response = await fetch(pageUrl, { headers, signal: AbortSignal.timeout(15000) });
+    }
+    if (!response.ok) {
+      const rateLimited = response.status === 429 ||
+        (response.status === 403 && response.headers.get('x-ratelimit-remaining') === '0');
+      throw new Error(rateLimited
+        ? 'GitHub rate limit reached. Check GITHUB_TOKEN in the backend settings.'
+        : `GitHub API request failed (${response.status}). Check the backend GitHub settings.`);
+    }
 
-  if (!response.ok) {
-    throw new Error(`GitHub API request failed: ${response.status}`);
+    const batch = await response.json();
+    repos.push(...batch);
+    if (!response.headers.get('link')?.includes('rel="next"')) break;
   }
 
-  const repos = await response.json();
-
   return repos
-    .filter((repo) => !repo.fork)
+    .filter((repo) => repo.private === false && !repo.fork)
     .map((repo) => ({
       title: repo.name,
       description: repo.description || '',
